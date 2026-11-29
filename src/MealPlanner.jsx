@@ -435,6 +435,37 @@ function pickDiverseWeek(excludeIds = [], keepIds = []) {
   return picked.map(m => m.id);
 }
 
+// ============ MEAL FILTERS (Step 1: shuffle / swap / plan my week) ============
+// Chips in the same group = "either"; different groups = "both".
+const MEAL_FILTER_GROUPS = [
+  { key: "style", label: "Style", opts: [["quick","\u26A1 Quick"],["crockpot","\uD83C\uDF72 Crockpot"],["sheetpan","\uD83D\uDD25 Sheet Pan"],["grill","\uD83C\uDF56 Grill"],["freezer","\u2744\uFE0F Freezer"],["soup","\uD83E\uDD63 Soup"]] },
+  { key: "protein", label: "Protein", opts: [["chicken","Chicken"],["beef","Beef"],["steak","Steak"],["turkey","Turkey"],["eggs","Eggs"]] },
+  { key: "carb", label: "Side", opts: [["rice","Rice"],["pasta","Pasta"],["potato","Potato"],["tortilla","Tortilla"],["bread","Bread"]] },
+  { key: "cuisine", label: "Cuisine", opts: [["mexican","Mexican"],["italian","Italian"],["asian","Asian"]] },
+];
+const ASIAN_TAGS = ["asian","chinese","japanese","korean","thai"];
+function mealMatchesOpt(meal, group, opt) {
+  const meta = MEAL_META[meal.id] || {};
+  if (group === "style") return opt === "soup" ? meta.cat === "soup" : meal.tags.includes(opt);
+  if (group === "protein") return meta.protein === opt || meal.tags.includes(opt);
+  if (group === "carb") return meta.carb === opt || meal.tags.includes(opt);
+  if (group === "cuisine") return opt === "asian" ? meal.tags.some(t => ASIAN_TAGS.includes(t)) : meal.tags.includes(opt);
+  return true;
+}
+function filtersActive(f) { return !!(f && f.on && f.picks && f.picks.length); }
+function mealPassesFilters(meal, f) {
+  if (!filtersActive(f)) return true;
+  const byGroup = {};
+  f.picks.forEach(k => { const [g, o] = k.split(":"); (byGroup[g] = byGroup[g] || []).push(o); });
+  return Object.entries(byGroup).every(([g, opts]) => opts.some(o => mealMatchesOpt(meal, g, o)));
+}
+function filterLabel(k) {
+  const [g, o] = k.split(":");
+  const grp = MEAL_FILTER_GROUPS.find(x => x.key === g);
+  const opt = grp && grp.opts.find(x => x[0] === o);
+  return opt ? opt[1] : o;
+}
+
 // ============ AISLE ORDER ============
 const AISLE_ORDER = ["Proteins","Produce","Dairy","Grains","Canned","Frozen","Pantry"];
 const AISLE_EMOJI = {Proteins:"\uD83E\uDD69",Produce:"\uD83E\uDD55",Dairy:"\uD83E\uDDC0",Grains:"\uD83C\uDF5E",Canned:"\uD83E\uDD6B",Frozen:"\u2744\uFE0F",Pantry:"\uD83E\uDDC2"};
@@ -1139,6 +1170,8 @@ export default function MealPlanner() {
   const [hideChecked, setHideChecked] = useState(false);
   const [skipStaples, setSkipStaples] = useState(false);
   const [excludeFoods, setExcludeFoods] = useState([]); // foods that filter OUT whole meals
+  const [mealFilters, setMealFilters] = useState({ on: true, picks: [] }); // Step 1 filters for shuffle/swap/plan
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [omitFoods, setOmitFoods] = useState([]); // foods to just leave out (meal still shows) // {mealId: [ingredientItem,...]}
   const [cookMealId, setCookMealId] = useState(null);
   const [cookStep, setCookStep] = useState(0);
@@ -1274,6 +1307,8 @@ export default function MealPlanner() {
       R.current.excludeFoods = data.excludeFoods || [];
       setOmitFoods(data.omitFoods || []);
       R.current.omitFoods = data.omitFoods || [];
+      setMealFilters(data.mealFilters || { on: true, picks: [] });
+      R.current.mealFilters = data.mealFilters || { on: true, picks: [] };
       loaded.current = true;
       return;
     }
@@ -1313,6 +1348,8 @@ export default function MealPlanner() {
               R.current.excludeFoods = d.excludeFoods || [];
               setOmitFoods(d.omitFoods || []);
               R.current.omitFoods = d.omitFoods || [];
+              setMealFilters(d.mealFilters || { on: true, picks: [] });
+              R.current.mealFilters = d.mealFilters || { on: true, picks: [] };
               loaded.current = true;
               return;
             }
@@ -1368,7 +1405,7 @@ export default function MealPlanner() {
 
   function planMyWeek(count) {
     // Fresh balanced pick, auto-select the first `count`, jump to portions
-    const fresh = pickDiverseWeek([...new Set([...R.current.week, ...excludedMealIds()])]);
+    const fresh = pickWithFilters(R.current.week, []);
     const chosen = fresh.slice(0, count);
     R.current.week = fresh;
     R.current.selected = chosen;
@@ -1387,11 +1424,10 @@ export default function MealPlanner() {
     if (R.current.locked) return;
     // Replace one meal with a new pick that respects diversity + exclusions
     const others = R.current.week.filter(id => id !== mealId);
-    const exclude = [...new Set([...R.current.week, ...excludedMealIds()])];
-    const fresh = pickDiverseWeek(exclude, others);
-    // fresh = others + new picks; find one that isn't in others
-    const newMeal = fresh.find(id => !others.includes(id));
-    if (!newMeal) return;
+    const fresh = pickWithFilters(R.current.week, others);
+    // fresh = others + new picks; find one that isn't in others (or the meal being swapped out)
+    const newMeal = fresh.find(id => !others.includes(id) && id !== mealId);
+    if (!newMeal) { showToast("No other meals match your filters"); return; }
     const idx = R.current.week.indexOf(mealId);
     const nextWeek = [...R.current.week];
     nextWeek[idx] = newMeal;
@@ -1407,11 +1443,12 @@ export default function MealPlanner() {
     if (R.current.locked) return;
     const keepers = R.current.selected || [];
     // Exclude un-selected meals from this week + any meals with avoided foods
-    const toExclude = [...new Set([...R.current.week.filter(id => !keepers.includes(id)), ...excludedMealIds()])];
-    const fresh = pickDiverseWeek(toExclude, keepers);
+    const fresh = pickWithFilters(R.current.week.filter(id => !keepers.includes(id)), keepers);
     R.current.week = fresh;
     setWeek(fresh);
     persist();
+    const f = R.current.mealFilters;
+    if (filtersActive(f) && fresh.length < 10) showToast("Only " + fresh.length + " meals match your filters");
   }
 
   function saveSelections() {
@@ -1629,6 +1666,44 @@ export default function MealPlanner() {
   }
 
   // All meal IDs that should be hidden because they contain an excluded food
+  // Meals hidden by the Step 1 filters (only when filters are on)
+  function filteredOutIds() {
+    const f = R.current.mealFilters;
+    if (!filtersActive(f)) return [];
+    return MEALS.filter(m => !mealPassesFilters(m, f)).map(m => m.id);
+  }
+  // Pick a week honoring avoided foods + filters. softExclude (e.g. this week's meals) is dropped
+  // if the filters leave too few meals, so we reuse recent meals instead of leaving blank spots.
+  function pickWithFilters(softExclude, keepIds) {
+    const hard = [...new Set([...excludedMealIds(), ...filteredOutIds()])];
+    let ids = pickDiverseWeek([...new Set([...softExclude, ...hard])], keepIds);
+    if (ids.length < 10) {
+      const more = pickDiverseWeek(hard, ids).filter(id => !ids.includes(id));
+      ids = [...ids, ...more].slice(0, 10);
+    }
+    return ids;
+  }
+  function matchingMealCount(f) {
+    const avoid = new Set(excludedMealIds());
+    return MEALS.filter(m => !avoid.has(m.id) && mealPassesFilters(m, f)).length;
+  }
+  function updateMealFilters(next) {
+    R.current.mealFilters = next;
+    setMealFilters(next);
+    persist();
+  }
+  function toggleFilterPick(key) {
+    const cur = R.current.mealFilters || { on: true, picks: [] };
+    const picks = cur.picks.includes(key) ? cur.picks.filter(k => k !== key) : [...cur.picks, key];
+    updateMealFilters({ on: true, picks });
+  }
+  // Re-pick the unselected spots with the current filters (keeps meals already checked)
+  function applyFiltersNow() {
+    setFiltersOpen(false);
+    if (R.current.locked) { showToast("Filters saved \u2014 tap Edit to reshuffle"); return; }
+    shuffle();
+  }
+
   function excludedMealIds() {
     const list = R.current.excludeFoods || [];
     if (!list.length) return [];
@@ -1670,14 +1745,15 @@ export default function MealPlanner() {
   function startNewWeek() {
     // Snapshot old state for undo
     const snapshot = JSON.parse(JSON.stringify(R.current));
-    const fresh = pickDiverseWeek([...new Set([...R.current.week, ...excludedMealIds()])]);
+    const fresh = pickWithFilters(R.current.week, []);
     // Preserve "settings" type values across weeks
     const keepBaby = R.current.babyMode !== undefined ? R.current.babyMode : true;
     const keepDefault = R.current.defaultPortion !== undefined ? R.current.defaultPortion : 6;
     const keepCustom = R.current.customItems || [];
     const keepExclude = R.current.excludeFoods || [];
     const keepOmit = R.current.omitFoods || [];
-    R.current = { step: 1, week: fresh, selected: [], locked: false, pantry: [], checkedShop: [], portions: {}, babyMode: keepBaby, defaultPortion: keepDefault, customItems: keepCustom, viewMode: "shop", openRecipe: null, browseOpen: false, browseDetail: null, haveAllForMeals: [], excludeFoods: keepExclude, omitFoods: keepOmit };
+    const keepFilters = R.current.mealFilters || { on: true, picks: [] };
+    R.current = { mealFilters: keepFilters, step: 1, week: fresh, selected: [], locked: false, pantry: [], checkedShop: [], portions: {}, babyMode: keepBaby, defaultPortion: keepDefault, customItems: keepCustom, viewMode: "shop", openRecipe: null, browseOpen: false, browseDetail: null, haveAllForMeals: [], excludeFoods: keepExclude, omitFoods: keepOmit };
     setStep(1);
     setWeek(fresh);
     setSelected([]);
@@ -1738,6 +1814,7 @@ export default function MealPlanner() {
       haveAllForMeals: R.current.haveAllForMeals || [],
       excludeFoods: R.current.excludeFoods || [],
       omitFoods: R.current.omitFoods || [],
+      mealFilters: R.current.mealFilters || { on: true, picks: [] },
       _ts: Date.now(),
       _v: 9,
     };
@@ -1788,6 +1865,7 @@ export default function MealPlanner() {
         haveAllForMeals: d.haveAllForMeals || [],
         excludeFoods: d.excludeFoods || [],
         omitFoods: d.omitFoods || [],
+        mealFilters: d.mealFilters || { on: true, picks: [] },
       };
       setStep(R.current.step);
       setWeek(R.current.week);
@@ -1806,6 +1884,7 @@ export default function MealPlanner() {
       setHaveAllForMeals(R.current.haveAllForMeals);
       setExcludeFoods(R.current.excludeFoods);
       setOmitFoods(R.current.omitFoods);
+      setMealFilters(R.current.mealFilters);
       persist();
       showToast("Restored!");
       setShowImport(false);
@@ -2314,6 +2393,21 @@ function combineQtys(qtys) {
                 >
                   {[2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].map(o => <option key={o} value={o}>{o}</option>)}
                 </select>
+              </div>
+            )}
+            {!locked && (
+              <div style={{ marginBottom: 10 }}>
+                <button
+                  onClick={() => setFiltersOpen(true)}
+                  style={{ ...s.btn(filtersActive(mealFilters) ? "primary" : "ghost"), width: "100%", flex: "none", padding: "11px 14px", fontSize: 14 }}
+                >{"\uD83C\uDF9B\uFE0F"} Filters{filtersActive(mealFilters) ? ` (${mealFilters.picks.length} on)` : mealFilters.picks.length ? " (off)" : ""}</button>
+                {filtersActive(mealFilters) && (
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 6, padding: "8px 10px", background: "#e9f5ef", border: "1px solid #b8dec9", borderRadius: 8, fontSize: 12, color: "#2d6a4f" }}>
+                    <div style={{ flex: 1, fontWeight: 600 }}>Showing only: {mealFilters.picks.map(filterLabel).join(" \u00B7 ")}</div>
+                    <button onClick={() => updateMealFilters({ ...mealFilters, on: false })}
+                      style={{ border: "1px solid #2d6a4f", background: "white", color: "#2d6a4f", borderRadius: 6, padding: "4px 8px", fontSize: 12, fontWeight: 700, cursor: "pointer" }}>Turn off</button>
+                  </div>
+                )}
               </div>
             )}
             {!locked && (
@@ -2996,6 +3090,54 @@ function combineQtys(qtys) {
       )}
 
       {/* PLAN MY WEEK MODAL */}
+      {filtersOpen && (
+        <div style={s.modal} onClick={() => setFiltersOpen(false)}>
+          <div style={{ ...s.modalBox, maxHeight: "85vh", overflowY: "auto" }} onClick={e => e.stopPropagation()}>
+            <div style={{ fontFamily: "'Playfair Display', serif", fontSize: 22, fontWeight: 700, marginBottom: 4 }}>Filters</div>
+            <div style={{ fontSize: 13, color: "#666", marginBottom: 12 }}>Shuffle, Swap and Plan my week only pick meals that match. Pick in one row = either. Different rows = both.</div>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "10px 12px", background: "#f4f1ea", borderRadius: 10, marginBottom: 14 }}>
+              <span style={{ fontSize: 14, fontWeight: 700 }}>Use filters</span>
+              <button onClick={() => updateMealFilters({ ...mealFilters, on: !mealFilters.on })}
+                aria-label="Use filters"
+                style={{ minWidth: 64, padding: "6px 12px", borderRadius: 999, border: "none", fontWeight: 800, fontSize: 13, cursor: "pointer", background: mealFilters.on ? "#2d6a4f" : "#ccc", color: "white" }}
+              >{mealFilters.on ? "ON" : "OFF"}</button>
+            </div>
+            <div style={{ opacity: mealFilters.on ? 1 : 0.45 }}>
+              {MEAL_FILTER_GROUPS.map(g => (
+                <div key={g.key} style={{ marginBottom: 12 }}>
+                  <div style={{ fontSize: 12, fontWeight: 800, color: "#555", textTransform: "uppercase", letterSpacing: 0.5, marginBottom: 6 }}>{g.label}</div>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                    {g.opts.filter(([o]) => MEALS.some(m => mealMatchesOpt(m, g.key, o))).map(([o, label]) => {
+                      const key = g.key + ":" + o;
+                      const on = mealFilters.picks.includes(key);
+                      return (
+                        <button key={key} onClick={() => toggleFilterPick(key)}
+                          style={{ padding: "7px 12px", borderRadius: 999, fontSize: 13, fontWeight: 700, cursor: "pointer", border: on ? "2px solid #2d6a4f" : "1px solid #ccc", background: on ? "#2d6a4f" : "white", color: on ? "white" : "#333" }}
+                        >{label}</button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+            {(() => {
+              const n = matchingMealCount(mealFilters);
+              const active = filtersActive(mealFilters);
+              return (
+                <div style={{ fontSize: 13, fontWeight: 700, margin: "4px 0 12px", color: active && n < 10 ? "#b45309" : "#2d6a4f" }}>
+                  {active ? `${n} meals match` : `All ${n} meals`}{active && n < 10 ? " \u2014 fewer than 10, so some weeks will be short" : ""}
+                </div>
+              );
+            })()}
+            <button style={{ ...s.btn("primary"), width: "100%", flex: "none", marginBottom: 8 }} onClick={applyFiltersNow}>{locked ? "Done" : "Shuffle with these filters"}</button>
+            <div style={{ display: "flex", gap: 8 }}>
+              <button style={{ ...s.btn("ghost"), flex: 1 }} onClick={() => updateMealFilters({ on: true, picks: [] })}>Clear all</button>
+              <button style={{ ...s.btn("ghost"), flex: 1 }} onClick={() => setFiltersOpen(false)}>Close</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {planOpen && (
         <div style={s.modal} onClick={() => setPlanOpen(false)}>
           <div style={s.modalBox} onClick={e => e.stopPropagation()}>
@@ -3298,7 +3440,7 @@ function combineQtys(qtys) {
                 style={{ width: "100%", padding: "12px 14px", fontSize: 14, border: "2px solid #ddd", borderRadius: 10, boxSizing: "border-box", marginBottom: 10, fontFamily: "inherit" }}
               />
               <div style={{ display: "flex", gap: 6, overflowX: "auto", marginBottom: 14, paddingBottom: 4, WebkitOverflowScrolling: "touch" }}>
-                {["all","quick","crockpot","soup","chicken","beef","turkey","steak","eggs","pasta","rice","tortilla","potato","italian","mexican","asian"].map(f => (
+                {["all","quick","crockpot","sheetpan","grill","freezer","soup","chicken","beef","turkey","steak","eggs","pasta","rice","tortilla","potato","italian","mexican","asian"].filter(f => !["sheetpan","grill","freezer"].includes(f) || MEALS.some(m => m.tags.includes(f))).map(f => (
                   <button
                     key={f}
                     onClick={() => setBrowseFilter(f)}
