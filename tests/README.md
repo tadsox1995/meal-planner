@@ -12,3 +12,6 @@ Crockpot test: 50 crockpot meals, Crockpot/Soup filter chips, "slow cooker" sear
     node tests/filters.test.mjs
 
 Filters test: Step 1 filter panel (on/off switch, chips, live count), Shuffle/Swap/Plan my week only pick matching meals, filters persist after reload, short weeks when few meals match.
+    node tests/styles.test.mjs
+
+Styles test: 20 each of Sheet Pan / Grill / Freezer meals, their filter chips and Browse chips, freezer instructions on recipes, and a clean shopping list for a week of them.
