@@ -1408,7 +1408,9 @@ export default function MealPlanner() {
   const [excludeFoods, setExcludeFoods] = useState([]); // foods that filter OUT whole meals
   const [mealFilters, setMealFilters] = useState({ on: true, picks: [] }); // Step 1 filters for shuffle/swap/plan
   const [filtersOpen, setFiltersOpen] = useState(false);
-  const [pendingShare, setPendingShare] = useState(null); // week shared by link, waiting for "Load week?"
+  const [pendingShare, setPendingShare] = useState(null);
+  const [keepAwake, setKeepAwake] = useState(true); // screen stays on while the app is open (saved per phone)
+  const wakeLockRef = useRef(null); // week shared by link, waiting for "Load week?"
   const [omitFoods, setOmitFoods] = useState([]); // foods to just leave out (meal still shows) // {mealId: [ingredientItem,...]}
   const [cookMealId, setCookMealId] = useState(null);
   const [cookStep, setCookStep] = useState(0);
@@ -1545,6 +1547,7 @@ export default function MealPlanner() {
       setOmitFoods(data.omitFoods || []);
       R.current.omitFoods = data.omitFoods || [];
       setMealFilters(data.mealFilters || { on: true, picks: [] });
+      setKeepAwake(data.keepAwake !== false);
       R.current.mealFilters = data.mealFilters || { on: true, picks: [] };
       loaded.current = true;
       return;
@@ -1586,6 +1589,7 @@ export default function MealPlanner() {
               setOmitFoods(d.omitFoods || []);
               R.current.omitFoods = d.omitFoods || [];
               setMealFilters(d.mealFilters || { on: true, picks: [] });
+              setKeepAwake(d.keepAwake !== false);
               R.current.mealFilters = d.mealFilters || { on: true, picks: [] };
               loaded.current = true;
               return;
@@ -1995,7 +1999,7 @@ export default function MealPlanner() {
     const keepExclude = R.current.excludeFoods || [];
     const keepOmit = R.current.omitFoods || [];
     const keepFilters = R.current.mealFilters || { on: true, picks: [] };
-    R.current = { mealFilters: keepFilters, step: 1, week: fresh, selected: [], locked: false, pantry: [], checkedShop: [], portions: {}, babyMode: keepBaby, defaultPortion: keepDefault, customItems: keepCustom, viewMode: "shop", openRecipe: null, browseOpen: false, browseDetail: null, haveAllForMeals: [], excludeFoods: keepExclude, omitFoods: keepOmit };
+    R.current = { mealFilters: keepFilters, keepAwake: R.current.keepAwake, step: 1, week: fresh, selected: [], locked: false, pantry: [], checkedShop: [], portions: {}, babyMode: keepBaby, defaultPortion: keepDefault, customItems: keepCustom, viewMode: "shop", openRecipe: null, browseOpen: false, browseDetail: null, haveAllForMeals: [], excludeFoods: keepExclude, omitFoods: keepOmit };
     setStep(1);
     setWeek(fresh);
     setSelected([]);
@@ -2137,6 +2141,29 @@ export default function MealPlanner() {
       apply(R.current); persist();
     });
   }
+  // ===== KEEP SCREEN AWAKE (Screen Wake Lock: Safari 16.4+, Home Screen app iOS 18.4+) =====
+  // The phone drops the lock when you leave the app or lock the screen, so ask again whenever the app is visible.
+  useEffect(() => {
+    if (!("wakeLock" in navigator)) return;
+    let cancelled = false;
+    const acquire = async () => {
+      if (!keepAwake || cancelled || document.visibilityState !== "visible" || wakeLockRef.current) return;
+      try {
+        const lock = await navigator.wakeLock.request("screen");
+        if (cancelled || !keepAwake) { lock.release(); return; }
+        wakeLockRef.current = lock;
+        lock.addEventListener("release", () => { if (wakeLockRef.current === lock) wakeLockRef.current = null; });
+      } catch (e) { /* not allowed right now (e.g. Low Power Mode) — try again on next tap/visit */ }
+    };
+    const release = () => { if (wakeLockRef.current) { wakeLockRef.current.release().catch(() => {}); wakeLockRef.current = null; } };
+    if (keepAwake) acquire(); else release();
+    const onVis = () => { if (document.visibilityState === "visible") acquire(); };
+    document.addEventListener("visibilitychange", onVis);
+    document.addEventListener("pointerdown", acquire); // some phones only grant it after a tap
+    return () => { cancelled = true; document.removeEventListener("visibilitychange", onVis); document.removeEventListener("pointerdown", acquire); release(); };
+  }, [keepAwake]);
+  function setKeepAwakeValue(v) { R.current.keepAwake = v; setKeepAwake(v); persist(); }
+
   // Turn a share code into a pending week (or null if it isn't valid)
   function parseShare(code) {
     try {
@@ -3090,7 +3117,7 @@ function combineQtys(qtys) {
               return (
                 <div>
                   <div style={s.aisleHeader}><span>{"\u2728"}</span>My Extras</div>
-                  {unsorted.map(x => {
+                  {[...unsorted].sort((a, b) => checkedShop.includes("custom:" + a.id) - checkedShop.includes("custom:" + b.id)).map(x => {
                     const key = "custom:" + x.id;
                     const done = checkedShop.includes(key);
                     return (
@@ -3124,7 +3151,8 @@ function combineQtys(qtys) {
               return (
                 <div key={aisle}>
                   <div style={s.aisleHeader}><span>{AISLE_EMOJI[aisle]}</span>{aisle}</div>
-                  {items.sort((a,b) => a.item.localeCompare(b.item)).map(x => {
+                  {/* Still-needed items first, checked items sink to the bottom of the aisle */}
+                  {[...items].sort((a,b) => (checkedShop.includes(a.item) - checkedShop.includes(b.item)) || a.item.localeCompare(b.item)).filter(x => !checkedShop.includes(x.item)).map(x => {
                     const done = checkedShop.includes(x.item);
                     return (
                       <div key={x.item} style={s.shopRow(done)} onClick={() => toggleShop(x.item)}>
@@ -3137,7 +3165,22 @@ function combineQtys(qtys) {
                       </div>
                     );
                   })}
-                  {aisleExtras.map(x => {
+                  {[...aisleExtras.filter(x => !checkedShop.includes("custom:" + x.id)),
+                    ...[...items].sort((a,b) => a.item.localeCompare(b.item)).filter(x => checkedShop.includes(x.item)).map(x => ({ __item: x })),
+                    ...aisleExtras.filter(x => checkedShop.includes("custom:" + x.id))].map(x => {
+                    if (x.__item) {
+                      const it = x.__item;
+                      return (
+                        <div key={it.item} style={s.shopRow(true)} onClick={() => toggleShop(it.item)}>
+                          <div style={s.checkbox(true)}>{"\u2713"}</div>
+                          <div style={s.shopItem}>
+                            <div style={{ fontWeight: 600 }}>{it.item}</div>
+                            <div style={s.qty}>{combineQtys(it.qtys)}</div>
+                          </div>
+                          {it.mealCount > 1 && <span style={s.badge}>x{it.mealCount} meals</span>}
+                        </div>
+                      );
+                    }
                     const key = "custom:" + x.id;
                     const done = checkedShop.includes(key);
                     return (
@@ -3166,7 +3209,7 @@ function combineQtys(qtys) {
               return (
                 <div key={meal.id}>
                   <div style={s.aisleHeader}><span>{meal.emoji}</span>{meal.name}</div>
-                  {items.map(ing => {
+                  {[...items].sort((a, b) => checkedShop.includes("meal:" + meal.id + ":" + a.item) - checkedShop.includes("meal:" + meal.id + ":" + b.item)).map(ing => {
                     const itemKey = "meal:" + meal.id + ":" + ing.item;
                     const done = checkedShop.includes(itemKey);
                     const scaledQty = scaleQty(ing.qty, factor, ing.item);
@@ -3188,7 +3231,7 @@ function combineQtys(qtys) {
             {shopGroupBy === "meal" && customItems.length > 0 && (
               <div>
                 <div style={s.aisleHeader}><span>{"\u2728"}</span>My Extras</div>
-                {customItems.map(x => {
+                {[...customItems].sort((a, b) => checkedShop.includes("custom:" + a.id) - checkedShop.includes("custom:" + b.id)).map(x => {
                   const key = "custom:" + x.id;
                   const done = checkedShop.includes(key);
                   return (
@@ -3407,6 +3450,16 @@ function combineQtys(qtys) {
           <div style={s.modalBox} onClick={e => e.stopPropagation()}>
             <div style={{ fontFamily: "'Playfair Display', serif", fontSize: 22, fontWeight: 700, marginBottom: 6 }}>Backup & Restore</div>
             <div style={{ fontSize: 13, color: "#666", marginBottom: 16, lineHeight: 1.4 }}>Copy your backup code and paste it into Google Drive, Notes, or anywhere safe. Paste it back here to restore.</div>
+
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, background: "#f4f1ea", borderRadius: 10, padding: "10px 12px", marginBottom: 14 }}>
+              <div style={{ fontSize: 13, lineHeight: 1.35 }}>
+                <b>{"\u2600\uFE0F"} Keep screen awake</b>
+                <div style={{ fontSize: 11, color: "#666" }}>{"wakeLock" in navigator ? "Screen stays on while this app is open. Turn off to save battery." : "Not supported on this browser (needs iOS 16.4+, or 18.4+ for the Home Screen app)."}</div>
+              </div>
+              <button onClick={() => setKeepAwakeValue(!keepAwake)} aria-label="Keep screen awake"
+                style={{ minWidth: 60, padding: "6px 12px", borderRadius: 999, border: "none", fontWeight: 800, fontSize: 13, cursor: "pointer", background: keepAwake ? "#2d6a4f" : "#ccc", color: "white" }}
+              >{keepAwake ? "ON" : "OFF"}</button>
+            </div>
 
             <div style={{ background: "#e9f5ef", borderRadius: 10, padding: 14, marginBottom: 14 }}>
               <div style={{ fontSize: 13, fontWeight: 800, color: "#2d6a4f", marginBottom: 10 }}>{E.arrDn} BACKUP</div>

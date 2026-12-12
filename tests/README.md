@@ -25,3 +25,6 @@ Steps test: recipe steps show scaled, bold amounts in Browse, Recipes and Cook M
 
 Share test: "Share this week" link between two phones — same meals/servings/list, keeps each phone's avoid list and filters, Undo, Cancel, pasting into Sync, broken links.
 Kids test: 20 Kid favorites, their filter and Browse chips, "Make it fun" tips and toddler notes.
+    node tests/ux.test.mjs
+
+UX test: screen stays awake while the app is open (asks again after returning, OFF switch in Sync is remembered); checked shopping items sink to the bottom of their aisle and move back up when unchecked.
