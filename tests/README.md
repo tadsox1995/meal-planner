@@ -15,3 +15,8 @@ Filters test: Step 1 filter panel (on/off switch, chips, live count), Shuffle/Sw
     node tests/styles.test.mjs
 
 Styles test: 20 each of Sheet Pan / Grill / Freezer meals, their filter chips and Browse chips, freezer instructions on recipes, and a clean shopping list for a week of them.
+    node tests/data.test.mjs     (no browser needed)
+    node tests/steps.test.mjs
+
+Data test: family food rules (no onions, Worcestershire, pork or seafood), step amounts add up to the ingredient list at several serving sizes, no zero/NaN amounts.
+Steps test: recipe steps show scaled, bold amounts in Browse, Recipes and Cook Mode (Chicken Fried Rice at 6 and 12 servings).
