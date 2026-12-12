@@ -20,3 +20,8 @@ Styles test: 20 each of Sheet Pan / Grill / Freezer meals, their filter chips an
 
 Data test: family food rules (no onions, Worcestershire, pork or seafood), step amounts add up to the ingredient list at several serving sizes, no zero/NaN amounts.
 Steps test: recipe steps show scaled, bold amounts in Browse, Recipes and Cook Mode (Chicken Fried Rice at 6 and 12 servings).
+    node tests/share.test.mjs
+    node tests/kids.test.mjs
+
+Share test: "Share this week" link between two phones — same meals/servings/list, keeps each phone's avoid list and filters, Undo, Cancel, pasting into Sync, broken links.
+Kids test: 20 Kid favorites, their filter and Browse chips, "Make it fun" tips and toddler notes.
